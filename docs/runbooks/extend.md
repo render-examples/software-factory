@@ -142,7 +142,9 @@ driver that only translates the library.
    configuration and returns a `Harness` (`app/harness/types.ts`):
    - `name` and `label` name the library and model before a run;
    - `credential` is the env var on the Workflows service that holds its key;
-     the host sends its value into the Sandbox;
+   - `credentialBroker` is the exact HTTPS domain, methods, and paths where
+     Render may inject that key, plus the header, basic-auth, cookie, or query
+     injection. Keep routes narrow and non-overlapping;
    - `egress` lists the HTTPS hosts the library calls from the Sandbox, such
      as its model API. Sandboxes block every host not on their allow-list, so
      derive it from the library's configuration when you can; and
@@ -155,7 +157,7 @@ driver that only translates the library.
      or subagent tools: their authority isn't the factory's;
    - turn off the library's discovery of instructions, skills, prompt
      templates, and plugins. `ctx.cwd` is the untrusted checkout, and a plugin
-     would run its code beside the key;
+     would run its code with access to the brokered endpoint;
    - call `ctx.requestModel()` before every model request, retries included,
      and don't send the request when it returns false;
    - report text, usage, and tool calls and results through `ctx.report`; and
@@ -378,6 +380,7 @@ for which services and snapshots your change affects, plus:
   [Environment groups](../configuration.md#environment-groups)).
 - For a harness that introduces a new provider key, setup and `doctor` derive
   its `credential` automatically; add the key to `.env`, rerun
-  `npm run setup:render`, and deploy `factory-workflows`.
+  `npm run setup:render`, define its narrow `credentialBroker` route, and
+  deploy `factory-workflows`.
 
 State the required deploy and refresh actions in the handoff.

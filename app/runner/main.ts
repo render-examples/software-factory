@@ -9,6 +9,8 @@ import { executeHarness } from "./core/kernel.js";
 import { scrubKeys } from "./core/keys.js";
 import { PROTOCOL_VERSION, RUNNER_EXIT } from "./core/protocol.js";
 
+const BROKERED_MODEL_KEY = "render-credential-broker";
+
 interface MainIO {
 	stdin: AsyncIterable<string | Uint8Array>;
 	write(chunk: string): Promise<void>;
@@ -35,12 +37,12 @@ export async function main(argv: string[], io: MainIO = processIO()): Promise<nu
 		return code === "invalid_input" ? RUNNER_EXIT.invalid_input : RUNNER_EXIT.error;
 	};
 
-	let args: { "key-stdin"?: boolean; "self-test"?: boolean };
+	let args: { "brokered-key"?: boolean; "self-test"?: boolean };
 	try {
 		args = parseArgs({
 			args: argv,
 			options: {
-				"key-stdin": { type: "boolean" },
+				"brokered-key": { type: "boolean" },
 				"self-test": { type: "boolean" },
 			},
 		}).values;
@@ -55,22 +57,11 @@ export async function main(argv: string[], io: MainIO = processIO()): Promise<nu
 		emit.redact(secret);
 	console.log = console.info = console.debug = console.error;
 
-	let stdin: string | undefined;
-	let apiKey: string | undefined;
-	if (args["key-stdin"]) {
-		const text = await readAll(io.stdin);
-		const newline = text.indexOf("\n");
-		apiKey = (newline === -1 ? text : text.slice(0, newline)).trim();
-		emit.redact(apiKey);
-		if (!apiKey) return fail("invalid_input", "--key-stdin: the first line of stdin is empty");
-		stdin = newline === -1 ? "" : text.slice(newline + 1);
-	}
-
 	if (args["self-test"]) return selfTest(io, agents);
 
 	let json: unknown;
 	try {
-		json = JSON.parse(stdin ?? (await readAll(io.stdin)));
+		json = JSON.parse(await readAll(io.stdin));
 	} catch (err) {
 		return fail("invalid_input", `stdin is not valid JSON: ${errorMessage(err)}`);
 	}
@@ -78,11 +69,11 @@ export async function main(argv: string[], io: MainIO = processIO()): Promise<nu
 	if (typeof input === "string") return fail("invalid_input", input);
 	const agent = agents.find((a) => a.id === input.agent_id);
 	if (!agent) return fail("invalid_input", `unknown agent "${input.agent_id}": the runner bundle doesn't define it`);
-	if (!apiKey) return fail("invalid_input", "no model key: pass it as the first line of stdin with --key-stdin");
+	if (!args["brokered-key"]) return fail("invalid_input", "no brokered model key: pass --brokered-key");
 
 	try {
 		if (input.scratch_dir) useScratch(input.scratch_dir);
-		return await executeHarness({ input, emit, apiKey, startedAt }, agent.harness);
+		return await executeHarness({ input, emit, apiKey: BROKERED_MODEL_KEY, startedAt }, agent.harness);
 	} catch (err) {
 		console.error(err);
 		if (!emit.terminated) return await fail("agent_error", errorMessage(err));

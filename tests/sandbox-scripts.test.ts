@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
@@ -20,17 +19,9 @@ const head = Buffer.alloc(65536);
 const first = head.subarray(0, readSync(0, head, 0, head.length, null)).toString("utf8");
 if (first.includes('"mode":"no-read"')) process.exit(0);
 const text = first + readFileSync(0, "utf8");
-let key = null;
-let rest = text;
-if (args.includes("--key-stdin")) {
-	const newline = text.indexOf("\\n");
-	key = text.slice(0, newline);
-	rest = text.slice(newline + 1);
-}
-const input = JSON.parse(rest);
-const keyFileExists = input.keyFile ? existsSync(input.keyFile) : null;
+const input = JSON.parse(text);
 if (input.probe) writeFileSync(input.probe, JSON.stringify({ argv: process.argv, env: process.env }));
-const report = { input, key, keyFileExists, args, cwd: process.cwd(), envKeys: Object.keys(process.env).sort() };
+const report = { input, args, cwd: process.cwd(), envKeys: Object.keys(process.env).sort() };
 console.log(JSON.stringify({ type: "started" }));
 console.log(JSON.stringify({ type: "report", report }));
 process.stderr.write("fake runner diagnostics\\n");
@@ -189,11 +180,10 @@ describe("verify.sh", { timeout: 30_000 }, () => {
 });
 
 describe("run-agent.sh", { timeout: 30_000 }, () => {
-	async function runDir(name: string, input: object, key?: string): Promise<string> {
+	async function runDir(name: string, input: object): Promise<string> {
 		const dir = join(tmp, "runs", name);
 		await mkdir(dir, { recursive: true, mode: 0o700 });
-		await writeFile(join(dir, "input.json"), JSON.stringify({ ...input, keyFile: join(dir, "key"), probe: `${dir}.probe` }));
-		if (key) await writeFile(join(dir, "key"), key);
+		await writeFile(join(dir, "input.json"), JSON.stringify({ ...input, probe: `${dir}.probe` }));
 		return dir;
 	}
 
@@ -205,9 +195,8 @@ describe("run-agent.sh", { timeout: 30_000 }, () => {
 		return lines.find((l) => l.type === "report").report;
 	};
 
-	it("deletes the key file before the runner starts and feeds the key as the first line of stdin with --key-stdin", async () => {
-		const key = "sk-ant-script-key";
-		const dir = await runDir("run-ok", { mode: "ok", task: "hello" }, `${key}\n`);
+	it("feeds only the task input to a runner configured for brokered credentials", async () => {
+		const dir = await runDir("run-ok", { mode: "ok", task: "hello" });
 		const res = await bash(join(app, "run-agent.sh"), [dir, "30"]);
 		expect(res.code).toBe(0);
 		expect(res.stderr).toContain("fake runner diagnostics");
@@ -216,81 +205,21 @@ describe("run-agent.sh", { timeout: 30_000 }, () => {
 		const jsonl = await readFile(`${dir}.jsonl`, "utf8");
 		expect(res.stdout).toBe(jsonl);
 		const report = reportOf(jsonl);
-		expect(report).toMatchObject({ input: { task: "hello" }, key, keyFileExists: false, args: ["--key-stdin"], cwd: repo });
+		expect(report).toMatchObject({ input: { task: "hello" }, args: ["--brokered-key"], cwd: repo });
 		expect(report.envKeys).not.toContain("DATABASE_URL");
 		expect(report.envKeys).toEqual(expect.arrayContaining(["HOME", "PATH", "TMPDIR", "GIT_CONFIG_GLOBAL"]));
-		expect(await readFile(`${dir}.probe`, "utf8")).not.toContain(key);
-		expect(existsSync(join(dir, "key"))).toBe(false);
 	});
 
 	it.each([
 		["fails", "fail", "30", 3],
 		["times out", "hang", "1", 124],
 	])("writes the same output to stdout and the file and keeps the runner's status when the runner %s", async (_, mode, seconds, status) => {
-		const dir = await runDir(`run-${mode}`, { mode }, "sk-ant-script-key\n");
+		const dir = await runDir(`run-${mode}`, { mode });
 		const res = await bash(join(app, "run-agent.sh"), [dir, seconds]);
 		expect(res.code).toBe(status);
 		expect(await readFile(`${dir}.exit`, "utf8")).toBe(`${status}\n`);
 		const jsonl = await readFile(`${dir}.jsonl`, "utf8");
 		expect(jsonl).toContain('"type":"report"');
 		expect(res.stdout).toBe(jsonl);
-	});
-});
-
-describe("credential scripts", { timeout: 30_000 }, () => {
-	const helper = () => join(app, "build/git-credential-staged.sh");
-	const scrub = () => join(app, "build/scrub-credentials.sh");
-
-	async function stageCreds(): Promise<string> {
-		const dir = await mkdtemp(join(tmp, "creds-"));
-		await writeFile(join(dir, "github.com"), `x-access-token\n${TOKEN}`);
-		return dir;
-	}
-
-	it("scrub-credentials.sh fails without echoing the token when it reached .git", async () => {
-		const creds = await stageCreds();
-		await git(["-C", repo, "config", "remote.origin.pushurl", `https://x:${TOKEN}@github.com/acme/widget.git`]);
-		try {
-			const res = await bash(scrub(), [creds, repo]);
-			expect(res.code).toBe(1);
-			expect(res.stderr).toContain("token for github.com found in");
-			expect(res.stderr).not.toContain(TOKEN);
-			expect(existsSync(creds)).toBe(true);
-		} finally {
-			await git(["-C", repo, "config", "--unset", "remote.origin.pushurl"]);
-		}
-	});
-
-	it("fetches through the staged helper as the runner, then scrubs (the open flow, against a local remote)", async () => {
-		const creds = await stageCreds();
-		const work = join(tmp, "work");
-		await writeFile(join(work, "feature.txt"), "feature\n");
-		await git(["-C", work, "checkout", "-q", "-b", "feature"]);
-		await git(["-C", work, "add", "-A"]);
-		await git(["-C", work, "commit", "-q", "-m", "feature"]);
-		const featureSha = await git(["-C", work, "rev-parse", "HEAD"]);
-		await git(["-C", work, "push", "-q", join(tmp, "remote.git"), "feature"]);
-
-		const asRunner = (...args: string[]) => bash(join(app, "as-runner.sh"), args);
-		const helperArg = `credential.helper=!bash ${helper()} ${creds}`;
-		const fetched = await asRunner(
-			"git",
-			"-c",
-			"credential.helper=",
-			"-c",
-			helperArg,
-			"fetch",
-			"--quiet",
-			"--no-tags",
-			"origin",
-			"refs/heads/feature",
-		);
-		expect(fetched.stderr).toBe("");
-		expect(fetched.code).toBe(0);
-		expect((await bash(scrub(), [creds, repo, join(scratch, "home")])).code).toBe(0);
-		expect((await asRunner("git", "rev-parse", "FETCH_HEAD^{commit}")).stdout.trim()).toBe(featureSha);
-		expect((await asRunner("git", "checkout", "--quiet", "--detach", featureSha)).code).toBe(0);
-		expect(await git(["-C", repo, "rev-parse", "HEAD"])).toBe(featureSha);
-		await git(["-C", repo, "checkout", "-q", "main"]);
 	});
 });

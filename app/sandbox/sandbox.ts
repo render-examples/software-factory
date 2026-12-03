@@ -1,19 +1,17 @@
-import { randomUUID } from "node:crypto";
-import { SandboxSnapshotNotFoundError, SandboxSnapshotNotReadyError } from "@renderinc/sdk";
-import type { SandboxNetworkPolicy } from "@renderinc/sdk/experimental";
+import { type SandboxNetworkPolicy, SandboxSnapshotNotFoundError, SandboxSnapshotNotReadyError } from "@renderinc/sdk";
 import { z } from "zod";
 import { config, type RepoContext } from "../config/index.js";
 import { errorMessage, SHA } from "../util/index.js";
 import { type SandboxClient, sandboxClient } from "./client.js";
+import { githubCredential } from "./credentials.js";
 import { egressHint, taskEgress } from "./egress.js";
+import { ensureSandboxGroup } from "./groups.js";
 import { log, SAFE_REF } from "./shell.js";
 import {
 	asRunner,
 	type BuiltSnapshot,
 	buildSnapshot,
 	computeLockfileHash,
-	credentialFile,
-	credentialHelperArgs,
 	ensureRunnerPayload,
 	readToken,
 	resolveBaseHead,
@@ -21,7 +19,7 @@ import {
 	type SnapshotDeps,
 	snapshotName,
 } from "./snapshot.js";
-import { APP_DIR, type OpenedSandbox, REPO_DIR, RUN_AS, type Sandbox, type SandboxRef, SCRATCH_DIR, type SnapshotManifest } from "./types.js";
+import { APP_DIR, type OpenedSandbox, type Sandbox, type SandboxRef, type SnapshotManifest } from "./types.js";
 import { verifySandbox } from "./verify.js";
 
 const SnapshotManifestSchema = z.object({
@@ -33,10 +31,13 @@ const SnapshotManifestSchema = z.object({
 	createdAt: z.string(),
 }) satisfies z.ZodType<SnapshotManifest>;
 
-function connectSandbox(id: string, client?: SandboxClient): Sandbox {
+function connectSandbox(id: string, sandboxGroupId: string, client?: SandboxClient): Sandbox {
 	const get = () => client ?? sandboxClient();
 	return {
 		id,
+		async brokerCredential(credential) {
+			await get().brokerCredential(sandboxGroupId, credential);
+		},
 		async exec(command, opts = {}) {
 			const c = get();
 			const wrapped = opts.asRunner ? asRunner("bash", "-c", command) : command;
@@ -68,7 +69,10 @@ export async function openSandbox(repo: RepoContext, ref: SandboxRef, deps: Open
 	checkRef(ref);
 	const client = deps.client ?? sandboxClient();
 	const egress = taskEgress(repo);
-	const id = await createFromSnapshot(client, repo, egress, deps);
+	const sandboxGroupId = await ensureSandboxGroup(client, repo);
+	const token = await (deps.readToken ?? readToken)(repo);
+	await client.brokerCredential(sandboxGroupId, githubCredential(repo, token));
+	const id = await createFromSnapshot(client, repo, sandboxGroupId, egress, deps);
 	try {
 		await client.waitRunning(id);
 		await ensureRunnerPayload(client, id);
@@ -77,7 +81,7 @@ export async function openSandbox(repo: RepoContext, ref: SandboxRef, deps: Open
 		const manifest = SnapshotManifestSchema.parse(JSON.parse((await client.download(id, `${APP_DIR}/manifest.json`)).toString("utf8")));
 		if (manifest.repo !== repo.fullName) throw new Error(`snapshot in ${id} is for ${manifest.repo}, not ${repo.fullName}`);
 
-		const headSha = await fetchRef(client, id, repo, ref, deps);
+		const headSha = await fetchRef(client, id, repo, ref);
 		const install = repo.config.install?.trim() || null;
 		if (install) {
 			const lockfileHash = await computeLockfileHash(client, id);
@@ -86,7 +90,7 @@ export async function openSandbox(repo: RepoContext, ref: SandboxRef, deps: Open
 				await runInstall(client, id, install, egressHint(repo, egress));
 			}
 		}
-		return { ...connectSandbox(id, client), headSha, manifest };
+		return { ...connectSandbox(id, sandboxGroupId, client), headSha, manifest };
 	} catch (err) {
 		await client.terminateQuietly(id);
 		throw err;
@@ -117,12 +121,19 @@ function isSnapshotUnavailable(err: unknown): boolean {
 	return err instanceof SandboxSnapshotNotFoundError || err instanceof SandboxSnapshotNotReadyError;
 }
 
-async function createFromSnapshot(client: SandboxClient, repo: RepoContext, egress: SandboxNetworkPolicy, deps: OpenSandboxDeps): Promise<string> {
+async function createFromSnapshot(
+	client: SandboxClient,
+	repo: RepoContext,
+	sandboxGroupId: string,
+	egress: SandboxNetworkPolicy,
+	deps: OpenSandboxDeps,
+): Promise<string> {
 	const name = snapshotName(repo);
 	const create = async () =>
 		(
 			await client.call(() =>
 				client.api.create({
+					sandboxGroupId,
 					snapshotName: name,
 					networkPolicy: egress,
 					timeoutSeconds: config.sandbox.timeoutSeconds,
@@ -147,27 +158,14 @@ async function createFromSnapshot(client: SandboxClient, repo: RepoContext, egre
 	}
 }
 
-async function fetchRef(client: SandboxClient, id: string, repo: RepoContext, ref: SandboxRef, deps: SnapshotDeps): Promise<string> {
-	const dir = `/tmp/factory-fetch-${randomUUID()}`;
+async function fetchRef(client: SandboxClient, id: string, repo: RepoContext, ref: SandboxRef): Promise<string> {
 	const quick = { timeoutMs: client.t.verifyTimeoutMs };
 	const source = ref.kind === "branch" ? `refs/heads/${ref.name}` : `refs/pull/${ref.number}/head`;
 	const refspecs = [source];
 	if (ref.kind === "pull" && ref.baseBranch) refspecs.push(`+refs/heads/${ref.baseBranch}:refs/remotes/origin/${ref.baseBranch}`);
-	await client.check(id, `mkdir -m 700 ${dir}`, quick);
-	let fetchError: unknown;
-	try {
-		const token = await (deps.readToken ?? readToken)(repo);
-		await client.upload(id, `${dir}/github.com`, credentialFile(token));
-		await client.check(id, `chown -R ${RUN_AS}: ${dir} && chmod 600 ${dir}/github.com`, quick);
-		await client.check(id, asRunner("git", ...credentialHelperArgs(dir), "fetch", "--quiet", "--no-tags", "origin", ...refspecs), {
-			timeoutMs: client.t.prepareTimeoutMs,
-		});
-	} catch (err) {
-		fetchError = err;
-	}
-	const scrub = await client.exec(id, `bash ${APP_DIR}/build/scrub-credentials.sh ${dir} ${REPO_DIR} ${SCRATCH_DIR}/home`, quick);
-	if (scrub.exitCode !== 0) throw new Error(`credential scrub failed: ${(scrub.stderr || scrub.stdout).trim().slice(-2000)}`);
-	if (fetchError) throw fetchError;
+	await client.check(id, asRunner("git", "fetch", "--quiet", "--no-tags", "origin", ...refspecs), {
+		timeoutMs: client.t.prepareTimeoutMs,
+	});
 
 	const fetched = (await client.check(id, asRunner("git", "rev-parse", "FETCH_HEAD^{commit}"), quick)).trim();
 	if (!SHA.test(fetched)) throw new Error(`fetching ${source} gave ${JSON.stringify(fetched.slice(0, 100))}`);

@@ -41,8 +41,6 @@ export function testAgent(harness: Harness): Agent {
 
 export const HARNESSES: ReadonlyArray<{ name: string; make: (turns: readonly TestTurn[]) => Harness }> = [{ name: "pi", make: scriptedPi }];
 
-export const TEST_KEY = "sk-test-STDINKEY-0123456789";
-
 export interface Workspace {
 	cwd: string;
 	scratchDir: string;
@@ -104,10 +102,10 @@ export const toolResults = (events: RunnerEvent[]) => events.flatMap((e) => (e.t
 
 export const call = (name: string, args: Record<string, unknown>): TestTurn => ({ calls: [{ name, args }] });
 
-export async function runContract(harness: Harness, input: RunnerInput, key = TEST_KEY) {
+export async function runContract(harness: Harness, input: RunnerInput) {
 	let stdout = "";
-	const code = await main(["--key-stdin"], {
-		stdin: Readable.from([`${key}\n${JSON.stringify(input)}`]),
+	const code = await main(["--brokered-key"], {
+		stdin: Readable.from([JSON.stringify(input)]),
 		write: async (chunk) => {
 			stdout += chunk;
 		},

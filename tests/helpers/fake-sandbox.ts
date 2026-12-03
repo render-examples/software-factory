@@ -1,6 +1,15 @@
 import { asciiJson } from "../../app/runner/core/emit.js";
 import type { RunnerEvent } from "../../app/runner/core/protocol.js";
-import type { ExecOptions, ExecResult, ExecStreamOptions, OpenedSandbox, Sandbox, SandboxRef, SnapshotManifest } from "../../app/sandbox/types.js";
+import type {
+	BrokerCredential,
+	ExecOptions,
+	ExecResult,
+	ExecStreamOptions,
+	OpenedSandbox,
+	Sandbox,
+	SandboxRef,
+	SnapshotManifest,
+} from "../../app/sandbox/types.js";
 
 type WithoutAt<E> = E extends unknown ? Omit<E, "at"> : never;
 
@@ -15,9 +24,14 @@ export class FakeSandbox implements Sandbox {
 	readonly id = "sbx-fake";
 	readonly execs: Array<{ command: string; opts?: ExecOptions | ExecStreamOptions }> = [];
 	readonly uploads = new Map<string, string>();
+	readonly credentials: BrokerCredential[] = [];
 	runDir: string | undefined;
 
 	constructor(private readonly options: FakeSandboxOptions) {}
+
+	async brokerCredential(credential: BrokerCredential): Promise<void> {
+		this.credentials.push(credential);
+	}
 
 	async exec(command: string, opts?: ExecOptions): Promise<ExecResult> {
 		this.execs.push({ command, opts });
@@ -68,6 +82,7 @@ export class FakeOpenedSandbox implements OpenedSandbox {
 	readonly manifest: SnapshotManifest;
 	readonly execs: Array<{ command: string; opts?: ExecOptions }> = [];
 	readonly opened: Array<SandboxRef & { repo: string }> = [];
+	readonly credentials: BrokerCredential[] = [];
 	closed = 0;
 	results: Record<string, Answer | Answer[]>;
 
@@ -82,6 +97,10 @@ export class FakeOpenedSandbox implements OpenedSandbox {
 		this.opened.push({ repo: repo.fullName, ...ref });
 		return this;
 	};
+
+	async brokerCredential(credential: BrokerCredential): Promise<void> {
+		this.credentials.push(credential);
+	}
 
 	async exec(command: string, opts?: ExecOptions): Promise<ExecResult> {
 		this.execs.push({ command, opts });

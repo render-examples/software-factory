@@ -37,6 +37,17 @@ export function fauxPi(responses: FauxResponseStep[], modelId = "scripted"): Har
 		registry.setProvider(stub.provider);
 		return registry;
 	};
-	const model = { ...stub.getModel(), id: modelId };
-	return pi({ model, models, thinkingLevel: "off", credential: "SCRIPTED_API_KEY" });
+	const model = { ...stub.getModel(), id: modelId, baseUrl: "https://scripted.invalid" };
+	return pi({
+		model,
+		models,
+		thinkingLevel: "off",
+		credential: "SCRIPTED_API_KEY",
+		credentialBroker: {
+			domain: "scripted.invalid",
+			injection: { type: "header", name: "Authorization", template: `Bearer \${SECRET}` },
+			methods: ["POST"],
+			paths: ["/v1/messages"],
+		},
+	});
 }

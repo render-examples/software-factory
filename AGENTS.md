@@ -116,9 +116,10 @@ strict output schemas.
 - App permission, event, or label: update
   `scripts/lib/requirements.ts`, setup behavior, and doctor tests.
 - Agent harness: declare the env var of its key as the adapter's
-  `credential` and the hosts it calls as its `egress`; setup and `doctor`
-  derive the key list, and Sandbox allow-lists include every harness's
-  hosts. It must give the model only the factory's tools; add it to `HARNESSES` in
+  `credential`, its exact non-overlapping `credentialBroker` route, and the
+  hosts it calls as its `egress`; setup and `doctor` derive the key list, and
+  Sandbox allow-lists include every harness's hosts. It must give the model
+  only the factory's tools; add it to `HARNESSES` in
   `tests/helpers/runner.ts` if it can run the conformance suite.
 - Database migration: keep `app/db/migrations/` additive, because one service
   can run old code while the other migrates. Derive projections in

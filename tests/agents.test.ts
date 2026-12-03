@@ -56,7 +56,7 @@ describe("runAgent in a sandbox", () => {
 		process.env.ANTHROPIC_API_KEY = HOST_KEY;
 	});
 
-	it("runs tool-using agents in the sandbox without exposing the model key to commands or events", async () => {
+	it("brokers the model key without exposing it to sandbox files, commands, or events", async () => {
 		const sandbox = new FakeSandbox({ jsonl: `${cannedRun({ verdict: "ok", findings: ["x"] })}\n` });
 		const run = await runAgent(reviewer, "Review it.", {
 			traceId: "trace-2",
@@ -76,7 +76,16 @@ describe("runAgent in a sandbox", () => {
 
 		const runDir = sandbox.runDir as string;
 		expect(runDir).toMatch(/^\/tmp\/agent-[0-9a-f-]{36}$/);
-		expect(sandbox.uploads.get(`${runDir}/key`)).toBe(HOST_KEY);
+		expect(sandbox.credentials).toEqual([
+			expect.objectContaining({
+				domain: "api.anthropic.com",
+				value: HOST_KEY,
+				injection: { type: "header", name: "x-api-key" },
+				methods: ["POST"],
+				paths: ["/v1/messages"],
+			}),
+		]);
+		expect(sandbox.uploads.has(`${runDir}/key`)).toBe(false);
 		const input = RunnerInput.parse(JSON.parse(sandbox.uploads.get(`${runDir}/input.json`) as string));
 		expect(input).toMatchObject({
 			protocol_version: PROTOCOL_VERSION,

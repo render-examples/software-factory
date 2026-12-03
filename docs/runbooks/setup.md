@@ -17,7 +17,8 @@ Collect:
 - deterministic dependency install command, if needed;
 - verification commands;
 - GitHub App owner: a user or organization;
-- Render workspace with Sandboxes access in Oregon; and
+- Render workspace with Sandboxes and Sandbox credential brokering access in
+  Oregon;
 - confirmation that the default Anthropic models are acceptable.
 
 Secrets reach Render through local `.env` and
@@ -179,9 +180,11 @@ Continue only after the user confirms access to every configured repository.
 in the workspace before the Blueprint is applied. `setup:render` creates them
 from local `.env`.
 
-Ask which workspace to deploy to. It needs Sandboxes access in Oregon. The
-workspace ID starts with `tea-` and is not a secret. If the Render CLI is
-signed in, list the IDs with:
+Ask which workspace to deploy to. It needs Sandboxes and Sandbox credential
+brokering access in Oregon. The identity that creates `RENDER_API_KEY` must be
+a workspace admin; a scoped key must include write access for Sandbox
+credentials. The workspace ID starts with `tea-` and is not a secret. If the
+Render CLI is signed in, list the IDs with:
 
 ```bash
 render workspaces -o json
@@ -198,8 +201,9 @@ RENDER_API_KEY=<a Render API key>
 ANTHROPIC_API_KEY=<a dedicated key with a provider-enforced spend limit>
 ```
 
-The Anthropic key enters the Sandbox during agent runs. Do not read or print
-`.env` to check the values; `setup:render` reports which are missing.
+The Workflows service gives the Anthropic key to Render's credential broker;
+the key does not enter the Sandbox. Do not read or print `.env` to check the
+values; `setup:render` reports which are missing.
 
 Run:
 

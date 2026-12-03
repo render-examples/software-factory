@@ -51,7 +51,7 @@ from any other repository, even if the App is installed there.
 | Field | Required | Meaning |
 |---|---|---|
 | `baseBranch` | Yes | Branch used for Triage, implementation, and snapshots |
-| `install` | No | Dependency command run after clone credentials are removed |
+| `install` | No | Dependency command run after the repository is cloned |
 | `verify` | Yes | Commands required before publishing and during PR review |
 | `egress` | No | Extra HTTPS hosts this repository's Sandboxes may reach, or `"allow-all"` |
 
@@ -88,8 +88,15 @@ the allow-list names the allowed hosts in its error.
 
 Set `egress: "allow-all"` to lift the restriction for one repository. Prefer
 listing hosts: the allow-list is what stops dependency scripts and
-prompt-injected agents from sending code or the model key to arbitrary
-destinations.
+prompt-injected agents from sending code to arbitrary destinations.
+
+The Workflows host gives each repository its own Render Sandbox group and
+configures credential brokering there. Render injects a repository-scoped
+GitHub installation token only into the matching repository's clone and fetch
+requests. It injects a model key only into the model endpoint declared by the
+selected harness. Neither secret enters the Sandbox filesystem, environment,
+stdin, or process memory. A Sandbox group supports 25 brokered credentials:
+one GitHub route plus up to 24 distinct model routes for that repository.
 
 Render fixes a Sandbox's policy when it is created, so an `egress` change
 applies to the next Sandbox after a Workflows deploy. No snapshot refresh is
@@ -155,11 +162,16 @@ them together. Pi retries a model request that fails transiently up to twice
 and compacts a conversation that nears the model's context window. Each retry
 and compaction request counts toward the agent's turn limit.
 
-Each harness declares the env var of its key, its `credential`. Setup and
-`doctor` derive the keys they manage from the agents' harnesses, so a harness that needs a new key
-needs no other configuration change. The `pi` adapter supports Anthropic
+Each harness declares the env var of its key, its `credential`, and the HTTPS
+route where Render brokers that key, its `credentialBroker`. Setup and
+`doctor` derive the keys they manage from the agents' harnesses, so a harness
+that needs a new key needs no other environment configuration change. The
+`pi` adapter supplies broker routes for Anthropic
 (`ANTHROPIC_API_KEY`), Google (`GEMINI_API_KEY`), and OpenAI
-(`OPENAI_API_KEY`). After a harness change that needs a new key:
+(`OPENAI_API_KEY`). A custom API adapter must pass `credentialBroker` with an
+exact domain, methods, paths, and header, basic-auth, cookie, or query
+injection. Do not define overlapping routes: Render applies only one matching
+credential. After a harness change that needs a new key:
 
 1. add the key to local `.env`;
 2. run `npm run setup:render` to add it to the `software-factory-workflows`
@@ -185,6 +197,11 @@ The factory has no hard dollar budget.
 
 ## Environment variables
 
+The Render workspace must have Sandbox credential brokering enabled. The
+identity that owns `RENDER_API_KEY` must be a workspace admin, and a scoped
+key must include write access to manage Sandbox credentials. Creating a
+credential and rotating its secret require admin authority.
+
 Local variables are listed in [`.env.example`](../.env.example). The
 Blueprint supplies `RENDER_WORKFLOW_SLUG` and `DATABASE_URL` to the gateway
 from the Workflows service and `factory-db`. Every other deployed value,
@@ -206,7 +223,7 @@ including Workflows' `DATABASE_URL`, comes from an
 
 | Variable | Purpose |
 |---|---|
-| `RENDER_API_KEY` | Manage Sandboxes, snapshots, and task cancellation |
+| `RENDER_API_KEY` | Manage Sandboxes, snapshots, brokered credentials, and task cancellation |
 | `RENDER_WORKSPACE_ID` | Workspace that owns Sandboxes and snapshots |
 | `GITHUB_APP_ID` | Authenticate the GitHub App |
 | `GITHUB_APP_PRIVATE_KEY` | Mint installation tokens |
@@ -383,9 +400,15 @@ works on.
 
 ## Snapshots
 
-Each configured repository has a dependency-installed Sandbox snapshot. A
-push to its base branch refreshes it. If no snapshot exists, the first task
-builds one. A failed refresh does not delete the previous usable snapshot.
+Each configured repository has a dedicated Sandbox group and a
+dependency-installed snapshot in that group. A push to its base branch
+refreshes it. If the group or snapshot does not exist, the first task creates
+it. A failed refresh does not delete the previous usable snapshot.
+
+After upgrading an existing deployment to credential brokering, refresh every
+repository once. Earlier snapshots in the default Sandbox group are not
+reused, because group isolation is what prevents one repository's brokered
+credentials from applying to another repository's Sandbox.
 
 ### Refresh a snapshot
 

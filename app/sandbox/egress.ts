@@ -1,4 +1,4 @@
-import type { SandboxNetworkPolicy } from "@renderinc/sdk/experimental";
+import type { SandboxNetworkPolicy } from "@renderinc/sdk";
 import { AGENTS } from "../agents/index.js";
 import { assertEgressHosts, type RepoContext } from "../config/index.js";
 

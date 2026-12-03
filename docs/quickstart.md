@@ -9,8 +9,10 @@ checkpoints.
 Prepare:
 
 - a fork of this repository;
-- a Render workspace with Sandboxes access in Oregon;
-- a Render API key;
+- a Render workspace with Sandboxes and Sandbox credential brokering access
+  in Oregon;
+- a Render API key owned by a workspace admin, with Sandbox credential write
+  access if it is scoped;
 - a dedicated Anthropic API key with a provider-enforced spend limit;
 - admin access to each target GitHub repository, with Issues enabled
   (Settings > General > Features); and

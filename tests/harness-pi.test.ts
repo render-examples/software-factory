@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxText, fauxToolCall, type JsonObject, type TranscriptContext } from "@earendil-works/pi-ai";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { describe, expect, it } from "vitest";
+import { pi } from "../app/harness/index.js";
 import { fauxPi } from "./helpers/pi-scripted.js";
 import { GOOD, makeInput, makeWorkspace, parseEvents, runContract, SUBMIT } from "./helpers/runner.js";
 
@@ -12,6 +14,36 @@ const calls = (...list: [string, JsonObject][]) =>
 	);
 
 describe("pi driver", { timeout: 30_000 }, () => {
+	it.each([
+		{
+			provider: "anthropic",
+			harness: pi({ model: getBuiltinModel("anthropic", "claude-sonnet-5") }),
+			route: { domain: "api.anthropic.com", injection: { type: "header", name: "x-api-key" }, methods: ["POST"], paths: ["/v1/messages"] },
+		},
+		{
+			provider: "openai",
+			harness: pi({ model: getBuiltinModel("openai", "gpt-5.2") }),
+			route: {
+				domain: "api.openai.com",
+				injection: { type: "header", name: "Authorization", template: `Bearer \${SECRET}` },
+				methods: ["POST"],
+				paths: ["/v1/responses"],
+			},
+		},
+		{
+			provider: "google",
+			harness: pi({ model: getBuiltinModel("google", "gemini-2.5-pro") }),
+			route: {
+				domain: "generativelanguage.googleapis.com",
+				injection: { type: "header", name: "x-goog-api-key" },
+				methods: ["POST"],
+				paths: ["/v1beta/models/*"],
+			},
+		},
+	] as const)("scopes the $provider credential to its inference endpoint", ({ harness, route }) => {
+		expect(harness.credentialBroker).toEqual(route);
+	});
+
 	it("streams each assistant message as deltas, then its final text under the same message ID", async () => {
 		const text = "Looking at the repository layout before I submit.";
 		const harness = fauxPi([fauxAssistantMessage([fauxText(text), fauxToolCall(SUBMIT, GOOD)], { stopReason: "toolUse" })]);

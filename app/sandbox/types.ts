@@ -22,8 +22,22 @@ export interface ExecStreamOptions {
 	signal?: AbortSignal;
 }
 
+export interface BrokerCredential {
+	id: string;
+	domain: string;
+	value: string;
+	injection: {
+		type: "header" | "basic" | "cookie" | "query";
+		name?: string;
+		template?: string;
+	};
+	methods?: string[];
+	paths?: string[];
+}
+
 export interface Sandbox {
 	readonly id: string;
+	brokerCredential(credential: BrokerCredential): Promise<void>;
 	exec(command: string, opts?: ExecOptions): Promise<ExecResult>;
 	execStream(command: string, opts: ExecStreamOptions): Promise<number>;
 	upload(path: string, data: string | Buffer): Promise<void>;

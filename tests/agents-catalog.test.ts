@@ -31,7 +31,15 @@ describe("agent authority", () => {
 	});
 
 	it("lets every agent's sandbox reach only its model provider's API beyond the factory's own hosts", () => {
-		for (const agent of agents) expect(agent.harness.egress, agent.id).toEqual(["api.anthropic.com"]);
+		for (const agent of agents) {
+			expect(agent.harness.egress, agent.id).toEqual(["api.anthropic.com"]);
+			expect(agent.harness.credentialBroker, agent.id).toEqual({
+				domain: "api.anthropic.com",
+				injection: { type: "header", name: "x-api-key" },
+				methods: ["POST"],
+				paths: ["/v1/messages"],
+			});
+		}
 	});
 
 	it("rejects unknown fields in every object an agent can submit, so a misspelled field is named in the error", () => {

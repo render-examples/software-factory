@@ -87,8 +87,10 @@ can start a run.
 
 Credentials stay out of reach of the agents:
 
-- GitHub write credentials never enter a Sandbox. Clone and fetch credentials
-  are read-only and removed before repository code or agents run.
+- GitHub write credentials never enter a Sandbox. Render brokers read-only
+  clone and fetch credentials only to the configured repository path.
+- Render brokers the model key only to the selected provider endpoint; the
+  key never enters Sandbox files, environment variables, stdin, or memory.
 - Sandboxes reach only an HTTPS allow-list: GitHub and the agents' model APIs.
   Add anything your repository's install and verify commands need.
 - Nothing in a Sandbox holds a database credential. The Workflows host records
@@ -99,10 +101,12 @@ Credentials stay out of reach of the agents:
   submodules, oversized changes, and branches with human commits, and GitHub
   must reproduce the candidate tree SHA before the factory publishes it.
 
-Allowed hosts can still carry data out, and the model key exists in runner
-memory during a call. Read the [trust boundaries](docs/architecture.md#trust-boundaries)
-and [residual risks](docs/architecture.md#residual-risks) before using private
-code or untrusted pull requests.
+Allowed hosts can still carry data out, and any Sandbox process can exercise
+a credential by making a request that matches its broker route even though it
+cannot read the value. Read the
+[trust boundaries](docs/architecture.md#trust-boundaries) and
+[residual risks](docs/architecture.md#residual-risks) before using private code
+or untrusted pull requests.
 
 ## Deploy
 
@@ -121,9 +125,9 @@ service), and `factory-db` (a Basic-256mb Postgres database). Sandbox and model
 usage are billed separately.
 
 Setup is agent-guided. Prepare a fork of this repository, a Render workspace
-with Sandboxes access, a Render API key, an Anthropic API key with a spend
-limit, and admin access to each target repository. Then open your fork in a
-coding agent:
+with Sandboxes and Sandbox credential brokering access, a Render API key owned
+by a workspace admin, an Anthropic API key with a spend limit, and admin
+access to each target repository. Then open your fork in a coding agent:
 
 ```text
 Set up software-factory by following docs/runbooks/setup.md.
@@ -152,7 +156,7 @@ Configure each repository in [`factory.config.ts`](factory.config.ts):
 | --- | --- | --- |
 | `baseBranch` | Yes | Branch used for Triage, implementation, and snapshots |
 | `verify` | Yes | Commands that must pass before publishing, and that PR Reviewer runs |
-| `install` | No | Dependency command, run after clone credentials are removed |
+| `install` | No | Dependency command, run after the repository is cloned |
 | `egress` | No | Extra HTTPS hosts the repository's Sandboxes may reach, or `"allow-all"` |
 
 Labels, `minimumPermission`, and limits are set in the same file, with their

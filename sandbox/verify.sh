@@ -12,7 +12,7 @@ as_runner() { bash "$app/as-runner.sh" "$@"; }
 [ $# -eq 0 ] || fail "unexpected arguments: $*"
 
 for d in "$FACTORY_APP_DIR" "$FACTORY_REPO_DIR" "$FACTORY_SCRATCH_DIR"; do [ -d "$d" ] || fail "missing $d"; done
-for f in as-runner.sh run-agent.sh lockfile-hash.sh build/git-credential-staged.sh build/scrub-credentials.sh runner/runner.mjs manifest.json; do
+for f in as-runner.sh run-agent.sh lockfile-hash.sh runner/runner.mjs manifest.json; do
 	[ -f "$FACTORY_APP_DIR/$f" ] || fail "missing $FACTORY_APP_DIR/$f"
 done
 for tool in git rg timeout sha256sum; do PATH="$FACTORY_PATH" command -v "$tool" >/dev/null || fail "missing $tool"; done
