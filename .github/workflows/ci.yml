@@ -35,7 +35,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
-      - run: shellcheck sandbox/*.sh sandbox/build/*.sh
+      - run: git ls-files -z 'sandbox/*.sh' | xargs -0 shellcheck
       - run: npm audit --omit=dev --audit-level=high
 
   # Validation checks plans, regions, and conflicts against a real workspace, so it needs an API key.

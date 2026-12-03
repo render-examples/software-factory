@@ -86,7 +86,7 @@ TEST_DATABASE_URL=postgresql://postgres@localhost:5432/postgres npx vitest run -
 Run additional checks when relevant:
 
 ```bash
-shellcheck sandbox/*.sh sandbox/build/*.sh
+git ls-files -z 'sandbox/*.sh' | xargs -0 shellcheck
 render blueprints validate render.yaml
 npm audit --omit=dev --audit-level=high
 ```
