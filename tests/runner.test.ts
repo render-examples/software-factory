@@ -15,7 +15,6 @@ import {
 	runCli,
 	runContract,
 	SUBMIT,
-	TEST_KEY,
 	terminal,
 	toolResults,
 } from "./helpers/runner.js";
@@ -49,23 +48,19 @@ describe("bundled runner (runner.mjs)", { timeout: 60_000 }, () => {
 		expect(code).toBe(0);
 	});
 
-	it("rejects an agent the bundle doesn't define, input from another protocol version, and a run without a key", () => {
-		const keyed = (input: unknown) => `${TEST_KEY}\n${JSON.stringify(input)}`;
-		const unknown = runCli(["--key-stdin"], keyed(makeInput(undefined, { agent_id: "nope" })));
+	it("rejects an agent the bundle doesn't define, input from another protocol version, and a run without brokered credentials", () => {
+		const unknown = runCli(["--brokered-key"], JSON.stringify(makeInput(undefined, { agent_id: "nope" })));
 		expect(terminal(parseEvents(unknown.stdout))).toMatchObject({ code: "invalid_input", message: expect.stringContaining('unknown agent "nope"') });
 		expect(unknown.code).toBe(2);
 
-		const old = runCli(["--key-stdin"], keyed({ ...makeInput(undefined, { agent_id: "triage" }), protocol_version: 1 }));
+		const old = runCli(["--brokered-key"], JSON.stringify({ ...makeInput(undefined, { agent_id: "triage" }), protocol_version: 1 }));
 		expect(terminal(parseEvents(old.stdout))).toMatchObject({
 			code: "invalid_input",
 			message: expect.stringContaining(`speaks protocol ${PROTOCOL_VERSION}, but the input is protocol 1`),
 		});
 
 		const keyless = runCli([], JSON.stringify(makeInput(undefined, { agent_id: "triage" })));
-		expect(terminal(parseEvents(keyless.stdout))).toMatchObject({ code: "invalid_input", message: expect.stringContaining("no model key") });
-
-		const empty = runCli(["--key-stdin"], `\n${JSON.stringify(makeInput(undefined, { agent_id: "triage" }))}`);
-		expect(terminal(parseEvents(empty.stdout))).toMatchObject({ code: "invalid_input", message: "--key-stdin: the first line of stdin is empty" });
+		expect(terminal(parseEvents(keyless.stdout))).toMatchObject({ code: "invalid_input", message: expect.stringContaining("no brokered model key") });
 	});
 });
 
@@ -133,23 +128,22 @@ describe.each(HARNESSES)("$name harness conformance", { timeout: 30_000 }, ({ ma
 		expect(code).toBe(1);
 	});
 
-	it("takes the key from stdin and keeps every secret out of the tool env and the output", async () => {
+	it("uses the broker placeholder and keeps every host secret out of the tool env and output", async () => {
 		const ws = makeWorkspace();
-		const stdinKey = "sk-ant-test-STDINKEY-0123456789";
 		process.env.ANTHROPIC_API_KEY = "sk-ant-test-ENVKEY-9876543210";
 		process.env.ANTHROPIC_OAUTH_TOKEN = "oauth-token-value";
 		process.env.OPENAI_API_KEY = "sk-openai-not-for-the-model";
 		process.env.RENDER_API_KEY = "rnd-not-for-the-model";
 
 		const harness = make([call("bash", { command: "env > $HOME/env.txt" }), call(SUBMIT, GOOD)]);
-		const { code, stdout, events } = await runContract(harness, makeInput(ws, { tools: ["bash", "write"] }), stdinKey);
+		const { code, stdout, events } = await runContract(harness, makeInput(ws, { tools: ["bash", "write"] }));
 
 		expect(toolResults(events)[0]?.is_error).toBe(false);
 		const env = readFileSync(join(ws.scratchDir, "env.txt"), "utf8");
 		expect(env).toContain(`HOME=${ws.scratchDir}`);
 		for (const leaked of ["sk-ant", "sk-openai", "ANTHROPIC", "OPENAI", "oauth-token-value", "RENDER_API_KEY", "rnd-not"])
 			expect(env).not.toContain(leaked);
-		expect(stdout).not.toContain(stdinKey);
+		expect(stdout).not.toContain("sk-ant-test-ENVKEY-9876543210");
 		expect(process.env.ANTHROPIC_API_KEY).toBeUndefined();
 		expect(code).toBe(0);
 	});

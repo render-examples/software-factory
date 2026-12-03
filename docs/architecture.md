@@ -263,22 +263,23 @@ A harness adapter in `app/harness/` wraps an agent library's own
 configuration. Agent definitions and their harnesses are bundled into the
 Sandbox runner, which runs the agent named in its input on that agent's
 harness. The host and the runner speak a versioned contract
-(`app/runner/core/protocol.ts`): JSON on stdin, with the key on the first line,
-and JSON Lines events on stdout. Every harness gives the model the factory's
-own tools and `submit`, so tool authority and the read-only shell policy don't
-depend on the library. In the runner, a kernel owns each run: its events, turn
-and time limits, tools, and submission. A harness's driver only translates its
-library.
+(`app/runner/core/protocol.ts`): JSON on stdin and JSON Lines events on
+stdout. The runner gives the model library a non-secret placeholder; Render
+replaces it with the brokered credential only on the matching outbound HTTPS
+request. Every harness gives the model the factory's own tools and `submit`,
+so tool authority and the read-only shell policy don't depend on the library.
+In the runner, a kernel owns each run: its events, turn and time limits,
+tools, and submission. A harness's driver only translates its library.
 
 The built-in harness runs Pi's coding agent SDK
 (`@earendil-works/pi-coding-agent`) through `createAgentSession`
 (`app/runner/pi/driver.ts`). The session's working directory is the untrusted
-checkout, and the runner holds the model key in memory, so the driver turns
-off Pi's discovery: it loads no context file such as `AGENTS.md`, skill,
-prompt template, theme, or extension from the checkout or anywhere else. The
-system prompt is the agent's prompt file, and the tools are exactly the
-factory's. Every model request passes the kernel's turn limit before it is
-sent, including Pi's retries of transient errors and its context compaction.
+checkout. The driver turns off Pi's discovery: it loads no context file such
+as `AGENTS.md`, skill, prompt template, theme, or extension from the checkout
+or anywhere else. The system prompt is the agent's prompt file, and the tools
+are exactly the factory's. Every model request passes the kernel's turn limit
+before it is sent, including Pi's retries of transient errors and its context
+compaction.
 
 Every agent finishes through a typed `submit` tool. The runner validates the
 submission against JSON Schema. The host validates it again with the agent's
@@ -354,13 +355,17 @@ only to requests that present `EVENTS_READ_TOKEN`, compared in constant time.
 
 The Workflows service holds GitHub, Render, and database credentials. It
 selects every destination, checks thread ownership, validates Sandbox output,
-and performs GitHub writes.
+performs GitHub writes, and configures brokered credentials on the target
+repository's dedicated Sandbox group.
 
 ### Sandbox
 
-Clone and fetch credentials are read-only and temporary. Runtime files are
-root-owned and read-only. Agents and repository commands run as an
-unprivileged user.
+GitHub clone and fetch requests receive a read-only installation token from
+Render's credential broker only when their host, repository path, and method
+match. Model requests receive the selected harness's provider key only when
+their host, endpoint path, and method match. The real values remain outside
+the Sandbox. Runtime files are root-owned and read-only. Agents and repository
+commands run as an unprivileged user.
 
 Every Sandbox is created with an HTTPS egress allow-list built by the
 Workflows host from trusted configuration. Task Sandboxes reach `github.com`,
@@ -370,10 +375,11 @@ repository's hosts. Render enforces the list outside the Sandbox and fixes it
 at creation, so nothing inside the Sandbox can widen it. See
 [Sandbox egress](configuration.md#sandbox-egress).
 
-The model key enters the Sandbox during an agent call. The runner receives it
-through a root-only path and stdin, removes provider keys from tool
-environments, and runs under a non-dumpable Node binary. These controls and
-the allow-list reduce exposure; they do not make untrusted code safe.
+The runner uses a non-secret placeholder to make the model library construct
+its normal request, removes provider keys from tool environments, and runs
+under a non-dumpable Node binary. Render replaces the placeholder outside the
+Sandbox. These controls and the allow-list reduce exposure; they do not make
+untrusted code safe.
 
 ## Security invariants
 
@@ -402,6 +408,10 @@ Changes must preserve these properties:
 14. Load no repository file as a prompt, skill, prompt template, or
     extension. An agent's instructions are its prompt file and task message,
     and its tools are the factory's.
+15. Keep GitHub and model credential values outside Sandboxes. Broker them
+    only to exact trusted HTTPS hosts, paths, and methods.
+16. Put each repository in its own Sandbox group so brokered credentials for
+    one repository never apply to another repository's Sandboxes.
 
 Tests pin these invariants and the tool authority of every built-in agent.
 
@@ -414,7 +424,9 @@ Tests pin these invariants and the tool authority of every built-in agent.
   after the fetch.
 - DNS resolution is not restricted by the allow-list.
 - A repository configured with `egress: "allow-all"` has unrestricted egress.
-- The model key exists in runner memory during a call.
+- Any process in the Sandbox can make a request that matches a broker route.
+  It cannot read the injected value, but it can exercise that credential's
+  authority, including model spend.
 - Prompt injection can influence specifications, code, and reviews.
 - Anyone with `minimumPermission` can start model spend.
 - PR Reviewer runs repository-defined commands from the labeled pull request.

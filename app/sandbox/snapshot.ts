@@ -5,15 +5,16 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { ClientError, SandboxSnapshotNotFoundError } from "@renderinc/sdk";
-import type { SandboxSnapshot } from "@renderinc/sdk/experimental";
+import { ClientError, type SandboxSnapshot, SandboxSnapshotNotFoundError } from "@renderinc/sdk";
 import { create as createTar } from "tar";
 import type { RepoContext } from "../config/index.js";
 import { githubToken } from "../github/index.js";
 import { bundleRunner } from "../runner-bundle/index.js";
 import { errorMessage, SHA } from "../util/index.js";
 import { type SandboxApi, type SandboxClient, TRANSIENT } from "./client.js";
+import { githubCredential } from "./credentials.js";
 import { builderEgress, egressHint } from "./egress.js";
+import { ensureSandboxGroup } from "./groups.js";
 import { log, SAFE_REF, shq } from "./shell.js";
 import { APP_DIR, REPO_DIR, RUN_AS, SANDBOX_ROOT, SCRATCH_DIR, type SnapshotManifest } from "./types.js";
 import { verifySandbox } from "./verify.js";
@@ -33,12 +34,9 @@ const RUNTIME_SCRIPTS = [
 	"collect-changes.sh",
 	"lockfile-hash.sh",
 	"verify.sh",
-	"build/git-credential-staged.sh",
-	"build/scrub-credentials.sh",
 ] as const;
 
 const STAGING_DIR = "/tmp/factory-stage";
-const STAGING_CREDS = `${STAGING_DIR}/creds`;
 const SANDBOX_GITCONFIG = "[core]\n\tfsmonitor = false\n[advice]\n\tdetachedHead = false\n";
 const GITHUB_TOKEN_USER = "x-access-token";
 
@@ -61,14 +59,6 @@ export function asRunner(...argv: string[]): string {
 	return `bash ${APP_DIR}/as-runner.sh ${argv.map(shq).join(" ")}`;
 }
 
-export function credentialHelperArgs(credsDir: string): string[] {
-	return ["-c", "credential.helper=", "-c", `credential.helper=!bash ${APP_DIR}/build/git-credential-staged.sh ${credsDir}`];
-}
-
-export function credentialFile(token: string): string {
-	return `${GITHUB_TOKEN_USER}\n${token}`;
-}
-
 export async function buildSnapshot(client: SandboxClient, repo: RepoContext, sha: string, deps: SnapshotDeps = {}): Promise<BuiltSnapshot> {
 	if (!SHA.test(sha)) throw new Error(`refusing to build ${repo.fullName} at ${JSON.stringify(sha)}: not a commit SHA`);
 	const branch = repo.config.baseBranch;
@@ -81,7 +71,13 @@ export async function buildSnapshot(client: SandboxClient, repo: RepoContext, sh
 	log("info", "snapshot build started", { repo: repo.fullName, sha, snapshot: name });
 
 	const egress = builderEgress(repo);
-	const { id } = await client.call(() => client.api.create({ timeoutSeconds: BUILDER_TIMEOUT_SECONDS, networkPolicy: egress }));
+	const sandboxGroupId = await ensureSandboxGroup(client, repo);
+	const token = await (deps.readToken ?? readToken)(repo);
+	await client.brokerCredential(sandboxGroupId, githubCredential(repo, token));
+	const created = await client.call(() =>
+		client.api.create({ sandboxGroupId, timeoutSeconds: BUILDER_TIMEOUT_SECONDS, networkPolicy: egress }),
+	);
+	const { id } = created;
 	try {
 		await client.waitRunning(id);
 
@@ -91,8 +87,8 @@ export async function buildSnapshot(client: SandboxClient, repo: RepoContext, sh
 		await client.check(id, `tar -xzf ${STAGING_DIR}/stage.tgz -C ${STAGING_DIR} && rm ${STAGING_DIR}/stage.tgz`, boot);
 		await client.check(
 			id,
-			`mkdir -p ${APP_DIR}/runner ${APP_DIR}/build ${REPO_DIR} ${SCRATCH_DIR}` +
-				` && cp ${STAGING_DIR}/*.sh ${APP_DIR}/ && cp ${STAGING_DIR}/build/*.sh ${APP_DIR}/build/` +
+			`mkdir -p ${APP_DIR}/runner ${REPO_DIR} ${SCRATCH_DIR}` +
+				` && cp ${STAGING_DIR}/*.sh ${APP_DIR}/` +
 				` && cp -R ${STAGING_DIR}/runner/. ${APP_DIR}/runner/`,
 			boot,
 		);
@@ -113,12 +109,7 @@ export async function buildSnapshot(client: SandboxClient, repo: RepoContext, sh
 			prepare,
 		);
 
-		const token = await (deps.readToken ?? readToken)(repo);
-		await client.check(id, `mkdir -p -m 700 ${STAGING_CREDS}`, boot);
-		await client.upload(id, `${STAGING_CREDS}/github.com`, credentialFile(token));
 		await client.check(id, cloneCommand(repo, sha), prepare);
-		const scrub = await client.exec(id, `bash ${APP_DIR}/build/scrub-credentials.sh ${STAGING_CREDS} ${REPO_DIR} ${SCRATCH_DIR}/home`, prepare);
-		if (scrub.exitCode !== 0) throw new Error(`credential scrub failed: ${(scrub.stderr || scrub.stdout).trim().slice(-2000)}`);
 
 		await client.check(id, `chown -R ${RUN_AS}: ${REPO_DIR}`, prepare);
 		const lockfileHash = await computeLockfileHash(client, id);
@@ -176,9 +167,8 @@ function envFileContent(nodePath: string): string {
 function cloneCommand(repo: RepoContext, sha: string): string {
 	const url = `https://github.com/${repo.owner}/${repo.name}.git`;
 	const branch = repo.config.baseBranch;
-	const auth = credentialHelperArgs(STAGING_CREDS).map(shq).join(" ");
 	return [
-		`GIT_TERMINAL_PROMPT=0 git ${auth} clone --quiet --single-branch --branch ${shq(branch)} --no-tags -- ${shq(url)} ${REPO_DIR}`,
+		`GIT_TERMINAL_PROMPT=0 git clone --quiet --single-branch --branch ${shq(branch)} --no-tags -- ${shq(url)} ${REPO_DIR}`,
 		`git -C ${REPO_DIR} checkout --quiet -B ${shq(branch)} ${sha}`,
 		`head=$(git -C ${REPO_DIR} rev-parse HEAD) && [ "$head" = ${sha} ]`,
 	].join(" && ");
@@ -320,7 +310,6 @@ async function stagingArchive(payload: RunnerPayload): Promise<Buffer> {
 	const dir = await mkdtemp(join(tmpdir(), "factory-stage-"));
 	try {
 		await mkdir(join(dir, "runner"));
-		await mkdir(join(dir, "build"));
 		for (const [path, data] of payload.files) {
 			await mkdir(dirname(join(dir, "runner", path)), { recursive: true });
 			await writeFile(join(dir, "runner", path), data);

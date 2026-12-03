@@ -1,11 +1,17 @@
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { SandboxSnapshotNotFoundError } from "@renderinc/sdk";
-import type { SandboxExecEvent } from "@renderinc/sdk/experimental";
+import { SandboxCredentialNotFoundError, type SandboxExecEvent, SandboxSnapshotNotFoundError } from "@renderinc/sdk";
 import { list as listTar } from "tar";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RepoContext } from "../app/config/index.js";
-import { buildSnapshot, type OpenSandboxDeps, openSandbox, type SandboxApi, SandboxClient, type SnapshotManifest } from "../app/sandbox/index.js";
+import {
+	buildSnapshot,
+	type OpenSandboxDeps,
+	openSandbox,
+	type SandboxApi,
+	SandboxClient,
+	type SnapshotManifest,
+} from "../app/sandbox/index.js";
 import { runnerPayload } from "../app/sandbox/snapshot.js";
 
 async function untar(data: Buffer): Promise<Map<string, string>> {
@@ -47,6 +53,8 @@ type Call =
 	| { op: "exec"; id: string; command: string }
 	| { op: "upload"; id: string; path: string; data: unknown }
 	| { op: "download" | "terminate"; id: string; path?: string }
+	| { op: "credential.create" | "credential.update"; input: unknown }
+	| { op: "group.create" | "group.list"; input: unknown }
 	| { op: "snapshot.create" | "snapshot.get" | "snapshot.list" | "snapshot.delete"; input: unknown };
 
 type ExecHandler = (id: string, command: string) => SandboxExecEvent[];
@@ -73,6 +81,8 @@ function snapshot(id: string, status: "creating" | "available" | "failed", name:
 class FakeApi {
 	calls: Call[] = [];
 	createError?: (input: Parameters<SandboxApi["create"]>[0]) => Error | undefined;
+	credentialError?: Error;
+	credentialIds = new Set<string>();
 	lockfileHash = HASH;
 	fetchedSha = HEAD_SHA;
 	overrides: ExecHandler = () => [];
@@ -88,6 +98,7 @@ class FakeApi {
 		{ snapshot: snapshot("snp-new", "available", NAME), cursor: "a" },
 		{ snapshot: snapshot("snp-other", "available", "factory-acme-api"), cursor: "b" },
 	];
+	groups: Array<{ sandboxGroup: { id: string; name: string }; cursor: string }> = [];
 	#n = 0;
 
 	exec(id: string, command: string): SandboxExecEvent[] {
@@ -108,10 +119,10 @@ class FakeApi {
 				if (err) throw err;
 				const id = `sbx-${++self.#n}`;
 				self.calls.push({ op: "create", id, input });
-				return { id, status: "creating", networkPolicy: input.networkPolicy, timeoutSeconds: input.timeoutSeconds };
+				return { id, sandboxGroupId: "sbg-1", status: "creating", networkPolicy: input.networkPolicy, timeoutSeconds: input.timeoutSeconds };
 			},
 			async get(id: string) {
-				return { id, status: "running" };
+				return { id, sandboxGroupId: "sbg-1", status: "running" };
 			},
 			async exec(id: string, command: string) {
 				self.calls.push({ op: "exec", id, command });
@@ -131,6 +142,31 @@ class FakeApi {
 			},
 			async terminate(id: string) {
 				self.calls.push({ op: "terminate", id });
+			},
+			async listGroups(input: unknown) {
+				self.calls.push({ op: "group.list", input });
+				return self.groups;
+			},
+			async createGroup(input: { name: string }) {
+				self.calls.push({ op: "group.create", input });
+				const number = self.groups.length + 1;
+				const sandboxGroup = { id: `sbg-${number}`, name: input.name };
+				self.groups.push({ sandboxGroup, cursor: `g${number}` });
+				return sandboxGroup;
+			},
+			credentials: {
+				async create(input: { credentialId: string }) {
+					if (self.credentialError) throw self.credentialError;
+					self.calls.push({ op: "credential.create", input });
+					self.credentialIds.add(input.credentialId);
+					return { id: input.credentialId };
+				},
+				async update(input: { credentialId: string }) {
+					if (self.credentialError) throw self.credentialError;
+					self.calls.push({ op: "credential.update", input });
+					if (!self.credentialIds.has(input.credentialId)) throw new SandboxCredentialNotFoundError("missing", 404);
+					return { id: input.credentialId };
+				},
 			},
 			snapshots: {
 				async create(input: { name?: string }) {
@@ -181,16 +217,34 @@ beforeEach(() => {
 	fake = new FakeApi();
 });
 
+describe("Sandbox credential isolation", () => {
+	it("creates the repository group before its first builder", async () => {
+		await buildSnapshot(client(), repo(), BASE_SHA, { readToken });
+		expect(fake.inputs("group.create")).toEqual([{ name: expect.stringMatching(/^factory-acme-web-[0-9a-f]{24}$/) }]);
+		expect(fake.inputs("create")).toEqual([expect.objectContaining({ sandboxGroupId: "sbg-1" })]);
+	});
+});
+
 describe("buildSnapshot", () => {
-	it("keeps the token out of commands, scrubs it before install, and snapshots under the repository's name", async () => {
+	it("brokers the token before clone and snapshots under the repository's name", async () => {
 		const built = await buildSnapshot(client(), repo(), BASE_SHA, { readToken });
 		expect(built).toMatchObject({ id: "snp-new", name: NAME, manifest: { sha: BASE_SHA, lockfileHash: HASH } });
 
 		expect(fake.commands().some((c) => c.includes(TOKEN))).toBe(false);
-		const scrub = fake.execIndex("scrub-credentials.sh");
-		expect(scrub).toBeGreaterThanOrEqual(0);
-		expect(fake.execIndex("npm ci")).toBeGreaterThan(scrub);
+		expect(fake.calls.some((c) => c.op === "upload" && String(c.data).includes(TOKEN))).toBe(false);
+		const credential = fake.inputs("credential.create")[0];
+		expect(credential).toMatchObject({
+			sandboxGroupId: "sbg-1",
+			domain: "github.com",
+			value: TOKEN,
+			injection: { type: "basic", template: `x-access-token:\${SECRET}` },
+			methods: ["GET", "POST"],
+			paths: ["/acme/web.git/**"],
+		});
+		expect(fake.index((c) => c.op === "credential.create")).toBeLessThan(fake.execIndex("git clone"));
+		expect(fake.execIndex("npm ci")).toBeGreaterThan(fake.execIndex("git clone"));
 
+		expect(fake.inputs("create")).toEqual([expect.objectContaining({ sandboxGroupId: "sbg-1" })]);
 		expect(fake.inputs("snapshot.create")).toEqual([{ sandboxId: "sbx-1", kind: "filesystem", name: NAME }]);
 		expect(fake.terminated()).toEqual(["sbx-1"]);
 	});
@@ -202,13 +256,14 @@ describe("buildSnapshot", () => {
 		);
 	});
 
-	it("never installs when the scrub fails", async () => {
-		fake.overrides = (_id, command) =>
-			command.includes("scrub-credentials.sh") ? [out("scrub-credentials: token for github.com found in x\n", "stderr"), exit(1)] : [];
-		await expect(buildSnapshot(client(), repo(), BASE_SHA, { readToken })).rejects.toThrow("credential scrub failed");
+	it("never clones or installs when credential brokering fails", async () => {
+		fake.credentialError = new Error("credential broker unavailable");
+		await expect(buildSnapshot(client(), repo(), BASE_SHA, { readToken })).rejects.toThrow("credential broker unavailable");
+		expect(fake.execIndex("git clone")).toBe(-1);
 		expect(fake.execIndex("npm ci")).toBe(-1);
+		expect(fake.inputs("create")).toEqual([]);
 		expect(fake.inputs("snapshot.create")).toEqual([]);
-		expect(fake.calls.at(-1)).toEqual({ op: "terminate", id: "sbx-1" });
+		expect(fake.terminated()).toEqual([]);
 	});
 });
 
@@ -241,9 +296,14 @@ describe("openSandbox", () => {
 	it("restores by snapshot name, verifies, and checks out the fetched head without the token in any command", async () => {
 		const sbx = await openSandbox(repo(), { kind: "branch", name: "main" }, deps());
 		expect(sbx).toMatchObject({ id: "sbx-1", headSha: HEAD_SHA, manifest: fake.manifest });
-		expect(fake.inputs("create")).toMatchObject([{ snapshotName: NAME }]);
+		expect(fake.inputs("create")).toMatchObject([{ sandboxGroupId: "sbg-1", snapshotName: NAME }]);
 		expect(fake.execIndex("verify.sh")).toBeGreaterThanOrEqual(0);
 		expect(fake.commands().some((c) => c.includes(TOKEN))).toBe(false);
+		expect(fake.calls.some((c) => c.op === "upload" && String(c.data).includes(TOKEN))).toBe(false);
+		expect(fake.inputs("credential.create")).toEqual([
+			expect.objectContaining({ sandboxGroupId: "sbg-1", domain: "github.com", value: TOKEN, paths: ["/acme/web.git/**"] }),
+		]);
+		expect(fake.index((c) => c.op === "credential.create")).toBeLessThan(fake.execIndex("'fetch'"));
 		expect(fake.execIndex("npm ci")).toBe(-1);
 		expect(fake.terminated()).toEqual([]);
 	});
@@ -278,10 +338,11 @@ describe("openSandbox", () => {
 		expect(fake.execIndex("'bash' '-c' 'npm ci'")).toBeGreaterThan(fake.execIndex("'checkout'"));
 	});
 
-	it("scrubs the token even when the fetch fails", async () => {
+	it("keeps the brokered token out of the sandbox when fetch fails", async () => {
 		fake.overrides = (_id, command) => (command.includes("'fetch'") ? [out("fatal: couldn't find remote ref\n", "stderr"), exit(128)] : []);
 		await expect(openSandbox(repo(), { kind: "branch", name: "gone" }, deps())).rejects.toThrow("couldn't find remote ref");
-		expect(fake.execIndex("scrub-credentials.sh")).toBeGreaterThan(fake.execIndex("'fetch'"));
+		expect(fake.commands().some((c) => c.includes(TOKEN))).toBe(false);
+		expect(fake.calls.some((c) => c.op === "upload" && String(c.data).includes(TOKEN))).toBe(false);
 		expect(fake.calls.at(-1)).toEqual({ op: "terminate", id: "sbx-1" });
 	});
 

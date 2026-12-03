@@ -1,12 +1,19 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { ClientError, Render, ServerError } from "@renderinc/sdk";
-import type { SandboxesClient, SandboxUploadContentType } from "@renderinc/sdk/experimental";
+import {
+	ClientError,
+	Render,
+	SandboxCredentialNotFoundError,
+	type SandboxesClient,
+	type SandboxUploadContentType,
+	ServerError,
+} from "@renderinc/sdk";
 import { requireEnv } from "../config/index.js";
 import { errorMessage } from "../util/index.js";
 import { log } from "./shell.js";
-import type { ExecResult, ExecStreamOptions } from "./types.js";
+import type { BrokerCredential, ExecResult, ExecStreamOptions } from "./types.js";
 
-export type SandboxApi = Pick<SandboxesClient, "create" | "get" | "exec" | "upload" | "download" | "terminate"> & {
+export type SandboxApi = Pick<SandboxesClient, "create" | "get" | "exec" | "upload" | "download" | "terminate" | "listGroups" | "createGroup"> & {
+	credentials: Pick<SandboxesClient["credentials"], "create" | "update">;
 	snapshots: Pick<SandboxesClient["snapshots"], "create" | "get" | "list" | "delete">;
 };
 
@@ -116,6 +123,23 @@ export class SandboxClient {
 		return file.data;
 	}
 
+	async brokerCredential(sandboxGroupId: string, credential: BrokerCredential): Promise<void> {
+		const { id: credentialId, ...fields } = credential;
+		const input = { sandboxGroupId, credentialId, ...fields };
+		const update = () => this.call(() => this.api.credentials.update(input), { retryOn: TRANSIENT });
+		try {
+			await update();
+		} catch (err) {
+			if (!(err instanceof SandboxCredentialNotFoundError)) throw err;
+			try {
+				await this.call(() => this.api.credentials.create(input), { retryOn: TRANSIENT });
+			} catch (createErr) {
+				if (!(createErr instanceof ClientError) || createErr.statusCode !== 409) throw createErr;
+				await update();
+			}
+		}
+	}
+
 	async waitRunning(id: string): Promise<void> {
 		const until = Date.now() + this.t.bootTimeoutMs;
 		for (;;) {
@@ -148,7 +172,7 @@ export function sandboxClient(): SandboxClient {
 		const workspaceId = requireEnv("RENDER_WORKSPACE_ID");
 		if (!workspaceId.startsWith("tea-")) throw new Error("RENDER_WORKSPACE_ID must be a tea-… workspace id");
 		const render = new Render({ useLocalDev: false, token: requireEnv("RENDER_API_KEY"), ownerId: workspaceId });
-		shared = new SandboxClient(render.experimental.sandboxes);
+		shared = new SandboxClient(render.sandboxes);
 	}
 	return shared;
 }

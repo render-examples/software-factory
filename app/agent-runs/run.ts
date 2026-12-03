@@ -3,7 +3,7 @@ import type { z } from "zod";
 import type { Agent, OutputSchema } from "../agents/index.js";
 import { type Db, workflowsDb } from "../db/index.js";
 import { PROTOCOL_VERSION, type RunnerErrorCode, RunnerEvent, type RunnerInput, type ToolName, type Usage } from "../runner/index.js";
-import { APP_DIR, type ExecStreamOptions, REPO_DIR, type Sandbox, SCRATCH_DIR } from "../sandbox/index.js";
+import { APP_DIR, type ExecStreamOptions, modelCredential, REPO_DIR, type Sandbox, SCRATCH_DIR } from "../sandbox/index.js";
 import type { ThreadKey } from "../threads/index.js";
 import { errorMessage } from "../util/index.js";
 import { AgentRunRecorder } from "./recorder.js";
@@ -86,12 +86,13 @@ export async function runAgent<Tools extends readonly ToolName[], Output extends
 		};
 		const apiKey = process.env[harness.credential]?.trim();
 		if (!apiKey) throw failure("agent_error", `${harness.credential} is not set: the ${harness.name} harness needs it`);
+		await sandbox.brokerCredential(modelCredential(harness.credential, harness.credentialBroker, apiKey));
 
 		const relay = new LineRelay((line) => {
 			const event = parseLine(line);
 			if (event) recorder.onRunnerEvent(event);
 		});
-		const stdout = await runInSandbox(sandbox, runnerInput, apiKey, timeoutMs, relay, base.signal);
+		const stdout = await runInSandbox(sandbox, runnerInput, timeoutMs, relay, base.signal);
 		const { events, invalidLines } = parseEvents(stdout.text);
 		summary = summarize(events, invalidLines);
 		const end = summary.terminal;
@@ -121,7 +122,6 @@ interface RunnerOutput {
 async function runInSandbox(
 	sandbox: Sandbox,
 	input: RunnerInput,
-	apiKey: string,
 	timeoutMs: number,
 	relay: LineRelay,
 	signal?: AbortSignal,
@@ -131,7 +131,6 @@ async function runInSandbox(
 	if (mkdir.exitCode !== 0) return { text: "", detail: `mkdir ${runDir} exited ${mkdir.exitCode}: ${tail(mkdir.stderr)}` };
 	try {
 		await sandbox.upload(`${runDir}/input.json`, JSON.stringify(input));
-		await sandbox.upload(`${runDir}/key`, apiKey);
 		const details: string[] = [];
 		const deadline = Date.now() + timeoutMs + EXEC_GRACE_MS;
 		let stderr = "";

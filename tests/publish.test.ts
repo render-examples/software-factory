@@ -283,6 +283,7 @@ class LocalSandbox implements Sandbox {
 	readonly id = "sbx-local";
 	tamper: ((file: Buffer) => Buffer) | undefined;
 
+	async brokerCredential(): Promise<void> {}
 	exec(command: string): Promise<ExecResult> {
 		return new Promise((resolve) => {
 			execFile("bash", ["-c", command], { encoding: "utf8", maxBuffer: 1 << 26 }, (err, stdout, stderr) => {
