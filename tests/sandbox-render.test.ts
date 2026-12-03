@@ -1,5 +1,3 @@
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { SandboxCredentialNotFoundError, type SandboxExecEvent, SandboxSnapshotNotFoundError } from "@renderinc/sdk";
 import { list as listTar } from "tar";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,16 +14,12 @@ import { runnerPayload } from "../app/sandbox/snapshot.js";
 
 async function untar(data: Buffer): Promise<Map<string, string>> {
 	const files = new Map<string, string>();
-	await pipeline(
-		Readable.from(data),
-		listTar({
-			onReadEntry: (e) => {
-				const chunks: Buffer[] = [];
-				e.on("data", (c: Buffer) => chunks.push(c));
-				e.on("end", () => files.set(e.path.replace(/^\.\//, ""), Buffer.concat(chunks).toString("utf8")));
-			},
-		}),
-	);
+	await listTar({
+		input: data,
+		onEntry: async (entry) => {
+			files.set(entry.path.replace(/^\.\//, ""), await entry.text());
+		},
+	});
 	return files;
 }
 
